@@ -5,6 +5,20 @@ spring:
   application:
     name: scanner-service
 
+  datasource:
+    url: jdbc:postgresql://localhost:5433/docpilot
+    username: docpilot
+    password: docpilot
+    driver-class-name: org.postgresql.Driver
+
+  jpa:
+    hibernate:
+      ddl-auto: update
+    show-sql: false
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.PostgreSQLDialect
+
   kafka:
     bootstrap-servers: localhost:9092
     producer:
@@ -21,3 +35,7 @@ eureka:
 docpilot:
   scan:
     workspace-dir: ${java.io.tmpdir}/docpilot/scans
+  jwt:
+    # Shared with api-gateway (which validates but does not issue tokens) — must match there.
+    secret: ${DOCPILOT_JWT_SECRET:dev-only-change-me-dev-only-change-me-32b}
+    expiration-minutes: 60

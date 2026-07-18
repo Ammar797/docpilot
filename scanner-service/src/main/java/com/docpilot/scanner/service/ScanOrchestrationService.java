@@ -18,6 +18,7 @@ import org.springframework.stereotype.Service;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 
@@ -30,6 +31,7 @@ public class ScanOrchestrationService {
     private final FileDiscoveryService fileDiscoveryService;
     private final AstParsingService astParsingService;
     private final EndpointExtractionService endpointExtractionService;
+    private final OpenApiSpecExtractionService openApiSpecExtractionService;
     private final PomParserService pomParserService;
     private final GlobalResponseCollectorService globalResponseCollectorService;
     private final ContextEnrichmentService contextEnrichmentService;
@@ -44,7 +46,7 @@ public class ScanOrchestrationService {
             workDir = gitCloneService.cloneRepository(repoUrl, branch);
 
             ParsedSource source = parseSource(workDir);
-            List<EndpointInfo> endpoints = extractEndpoints(source);
+            List<EndpointInfo> endpoints = extractEndpoints(workDir, source);
             List<GlobalResponse> globalResponses = globalResponseCollectorService.collect(source.parsedClasses());
             runAnalyzersAndEnrichment(endpoints, source.parsedClasses(), globalResponses);
 
@@ -93,11 +95,32 @@ public class ScanOrchestrationService {
                 .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
     }
 
-    private List<EndpointInfo> extractEndpoints(ParsedSource source) {
+    /** AST-based extraction first; then an OpenAPI-spec-based pass fills in endpoints whose mapping
+     *  annotations live in a build-time-generated interface the AST pass can't see (e.g. an
+     *  openapi-generator "API interface" controller) — skipping any (method, path) the AST pass
+     *  already found, so a plain @RestController isn't double-counted. */
+    private List<EndpointInfo> extractEndpoints(Path workDir, ParsedSource source) {
         List<EndpointInfo> endpoints = endpointExtractionService.extractEndpoints(
                 source.controllerCompilationUnits(), source.allCompilationUnits());
-        log.info("Extracted {} endpoints", endpoints.size());
+        log.info("Extracted {} endpoints from source", endpoints.size());
+
+        List<EndpointInfo> fromSpec = openApiSpecExtractionService.extract(workDir, source.parsedClasses());
+        List<EndpointInfo> newFromSpec = dedupeAgainstExisting(endpoints, fromSpec);
+        if (!newFromSpec.isEmpty()) {
+            log.info("Extracted {} additional endpoints from OpenAPI spec", newFromSpec.size());
+            endpoints.addAll(newFromSpec);
+        }
+
         return endpoints;
+    }
+
+    private List<EndpointInfo> dedupeAgainstExisting(List<EndpointInfo> existing, List<EndpointInfo> candidates) {
+        Set<String> existingKeys = existing.stream()
+                .map(e -> e.getHttpMethod() + " " + e.getPath())
+                .collect(Collectors.toSet());
+        return candidates.stream()
+                .filter(e -> existingKeys.add(e.getHttpMethod() + " " + e.getPath()))
+                .toList();
     }
 
     /** For each endpoint: run all gap-detection analyzers, then enrich with call-chain/context info. */
